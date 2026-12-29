@@ -279,8 +279,7 @@ func renderLogin(ctx context.Context) error {
 	if qrcode, err := deviceCfg.FetchLoginQrCode(ctx); err != nil {
 		return err
 	} else {
-		qc := fmt.Sprintf("https://ximplez.github.io/base64-image-viewer/?target=%s", qrcode)
-		notifyWxRead(notify.WxReadStatusLoginRequired, wxReadStateWithQRCode(qc, qrcodeImageBase64(qrcode), "请打开二维码完成微信读书登录。"))
+		notifyWxRead(notify.WxReadStatusLoginRequired, wxReadStateWithQRCode(qrcode))
 		log.Printf("🍪已发送登录二维码")
 	}
 	return nil
@@ -386,10 +385,16 @@ func wxReadState(readTime time.Duration, errText, detail string) notify.WxReadCa
 	}
 }
 
-func wxReadStateWithQRCode(qrcodeURL, qrcodeImage, detail string) notify.WxReadCardState {
-	state := wxReadState(0, "", detail)
-	state.QRCodeURL = qrcodeURL
-	state.QRCodeImageBase64 = qrcodeImage
+func wxReadStateWithQRCode(src string) notify.WxReadCardState {
+	state := wxReadState(0, "", "")
+	state.QRCodeImageBase64 = qrcodeImageBase64(src)
+	link, err := loginConfirmURL(state.QRCodeImageBase64)
+	if err != nil {
+		log.Print("未能从二维码解析微信读书确认链接，保留扫码入口")
+		state.QRCodeURL = "https://ximplez.github.io/base64-image-viewer/?target=" + src
+	} else {
+		state.LoginConfirmURL = link
+	}
 	return state
 }
 

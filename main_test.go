@@ -1,14 +1,19 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
+	"image/png"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/chromedp/chromedp"
+	"github.com/makiuchi-d/gozxing"
+	"github.com/makiuchi-d/gozxing/qrcode"
 	"github.com/ximplez/wxread/device_cfg"
 	"github.com/ximplez/wxread/notify"
 )
@@ -220,6 +225,50 @@ func TestRenderLoginUpdatesLoginRequiredWithQRCode(t *testing.T) {
 	}
 	if got := recorder.upserts[0].QRCodeImageBase64; got != "encoded-qrcode" {
 		t.Fatalf("QRCodeImageBase64 = %s, want encoded-qrcode", got)
+	}
+}
+
+func TestLoginConfirmationTracksQRCodeRefresh(t *testing.T) {
+	recorder := resetWxReadTestState(t)
+	deviceCfg.IsInvalidLoginQrCode = func(context.Context) (bool, error) { return true, nil }
+	deviceCfg.RefreshLoginQrCode = func(context.Context) error { return nil }
+	for i, tc := range []struct {
+		link        string
+		wantConfirm bool
+	}{
+		{"https://weread.qq.com/web/confirm?uid=first", true},
+		{"https://weread.qq.com/web/confirm?uid=second", true},
+		{"https://example.org/web/confirm?uid=bad", false},
+		{"https://weread.qq.com/web/confirm?uid=", false},
+	} {
+		matrix, err := qrcode.NewQRCodeWriter().EncodeWithoutHint(tc.link, gozxing.BarcodeFormat_QR_CODE, 180, 180)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, matrix); err != nil {
+			t.Fatal(err)
+		}
+		encoded := base64.StdEncoding.EncodeToString(buf.Bytes())
+		deviceCfg.FetchLoginQrCode = func(context.Context) (string, error) { return "data:image/png;base64," + encoded, nil }
+		run := qrcodeRefresh
+		if i == 0 {
+			run = renderLogin
+		}
+		if err := run(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		card := recorder.upserts[i]
+		if card.QRCodeImageBase64 != encoded {
+			t.Fatal("missing current QR image")
+		}
+		if tc.wantConfirm {
+			if card.SubButtonURL != tc.link || card.SubButtonText != "打开登录确认页" {
+				t.Fatalf("step %d: expected current confirmation link", i)
+			}
+		} else if !strings.HasPrefix(card.SubButtonURL, "https://ximplez.github.io/base64-image-viewer/") {
+			t.Fatal("expected QR viewer fallback")
+		}
 	}
 }
 

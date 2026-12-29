@@ -75,6 +75,7 @@ type WxReadCardState struct {
 	CatalogName       string
 	CatalogProgress   string
 	FinishedBook      bool
+	LoginConfirmURL   string
 	QRCodeURL         string
 	QRCodeImageBase64 string
 	Error             string
@@ -345,6 +346,14 @@ func BuildWxReadCard(status WxReadStatus, state WxReadCardState) CardMessage {
 		card.SubButtonText = "打开登录二维码"
 		card.SubButtonURL = state.QRCodeURL
 		card.QRCodeImageBase64 = state.QRCodeImageBase64
+		if state.LoginConfirmURL != "" {
+			card.Title = "需要确认登录"
+			card.SubTitle = "请打开微信读书确认页，或扫描卡片中的二维码"
+			card.Foot = "确认登录后会继续阅读。"
+			card.MainButtonText = "等待确认"
+			card.SubButtonText = "打开登录确认页"
+			card.SubButtonURL = state.LoginConfirmURL
+		}
 	case WxReadStatusLoginSuccess:
 		card.Title = "登录成功"
 		card.SubTitle = "正在查找目标书籍"
@@ -571,7 +580,7 @@ func wxReadStatusLabel(status WxReadStatus) string {
 	case WxReadStatusLoading:
 		return "加载中"
 	case WxReadStatusLoginRequired:
-		return "等待扫码"
+		return "等待登录确认"
 	case WxReadStatusLoginSuccess:
 		return "登录成功"
 	case WxReadStatusBookFound:
