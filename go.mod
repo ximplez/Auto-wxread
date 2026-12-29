@@ -8,7 +8,7 @@ require (
 	github.com/go-resty/resty/v2 v2.16.5
 	github.com/makiuchi-d/gozxing v0.1.1
 	github.com/ximplez-go/gf v1.0.0-beta.1
-	golang.org/x/crypto v0.51.0
+	golang.org/x/crypto v0.52.0
 )
 
 require (
