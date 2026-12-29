@@ -1,0 +1,62 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"log"
+	"os"
+	"path/filepath"
+	"sync"
+
+	"github.com/ximplez/wxread/notify"
+)
+
+type loginFlow struct {
+	wechat *notify.ILinkClient
+	tasks  sync.WaitGroup
+}
+
+// 初次取码和后续刷新串行调用。微信只尝试首个有效链接，飞书始终更新。
+func (f *loginFlow) sendLoginLink(ctx context.Context, link string) {
+	if link == "" || f.wechat == nil || ctx.Err() != nil {
+		return
+	}
+	client := f.wechat
+	f.wechat = nil
+	if !claimLoginNotification() {
+		return
+	}
+	f.tasks.Go(func() {
+		if err := client.Send(ctx, "微信读书需要确认登录，链接过期请使用飞书最新二维码。\n"+link); err != nil {
+			log.Printf("微信登录通知：%v", err)
+			return
+		}
+		log.Print("微信网关已受理登录通知")
+	})
+}
+
+// 同一个 Actions job 的命令重试共享 RUNNER_TEMP，手动重新运行使用新 attempt。
+func claimLoginNotification() bool {
+	if os.Getenv("GITHUB_ACTIONS") != "true" {
+		return true
+	}
+	dir, id, attempt := os.Getenv("RUNNER_TEMP"), os.Getenv("GITHUB_RUN_ID"), os.Getenv("GITHUB_RUN_ATTEMPT")
+	if dir == "" || id == "" || attempt == "" {
+		log.Print("缺少 Actions 运行信息，跳过微信通知")
+		return false
+	}
+	path := filepath.Join(dir, "wxread-ilink-"+id+"-"+attempt)
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
+	if errors.Is(err, os.ErrExist) {
+		return false
+	}
+	if err != nil {
+		log.Printf("微信限发标记创建失败，跳过微信通知：%v", err)
+		return false
+	}
+	if err := file.Close(); err != nil {
+		log.Printf("微信限发标记关闭失败：%v", err)
+		return false
+	}
+	return true
+}

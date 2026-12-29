@@ -6,8 +6,8 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net/http"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/chromedp/cdproto/network"
@@ -236,27 +236,24 @@ func doLogin() chromedp.ActionFunc {
 		if err := deviceCfg.ClickLogin.Do(ctx); err != nil {
 			return err
 		}
-		// 渲染登录二维码
-		if err := renderLogin(ctx); err != nil {
+		ctx, cancel := context.WithCancel(ctx)
+		flow := loginFlow{wechat: notify.NewILinkClient(http.DefaultTransport)}
+		defer flow.tasks.Wait()
+		defer cancel()
+		if err := flow.renderLogin(ctx); err != nil {
 			return err
 		}
-		hasLogin := atomic.Bool{}
-		// 异步监控二维码过期
-		go func() {
-			for {
-				if hasLogin.Load() {
-					return
-				}
-				if err := qrcodeRefresh(ctx); err != nil {
+		flow.tasks.Go(func() {
+			for ctx.Err() == nil {
+				if err := flow.qrcodeRefresh(ctx); err != nil && ctx.Err() == nil {
 					log.Printf("err: %v", err)
 					return
 				}
 				if err := chromedp.Sleep(5 * time.Second).Do(ctx); err != nil {
-					log.Printf("err: %v", err)
 					return
 				}
 			}
-		}()
+		})
 		for {
 			log.Printf("🍪登录中")
 			if err := chromedp.Sleep(2 * time.Second).Do(ctx); err != nil {
@@ -265,7 +262,6 @@ func doLogin() chromedp.ActionFunc {
 			if ok, err := isLogin(ctx); err != nil {
 				return err
 			} else if ok {
-				hasLogin.Store(true)
 				log.Printf("✅登录成功")
 				break
 			}
@@ -275,17 +271,18 @@ func doLogin() chromedp.ActionFunc {
 }
 
 // 渲染登录二维码
-func renderLogin(ctx context.Context) error {
+func (flow *loginFlow) renderLogin(ctx context.Context) error {
 	if qrcode, err := deviceCfg.FetchLoginQrCode(ctx); err != nil {
 		return err
 	} else {
-		notifyWxRead(notify.WxReadStatusLoginRequired, wxReadStateWithQRCode(qrcode))
-		log.Printf("🍪已发送登录二维码")
+		state := wxReadStateWithQRCode(qrcode)
+		flow.sendLoginLink(ctx, state.LoginConfirmURL)
+		notifyWxRead(notify.WxReadStatusLoginRequired, state)
 	}
 	return nil
 }
 
-func qrcodeRefresh(ctx context.Context) error {
+func (flow *loginFlow) qrcodeRefresh(ctx context.Context) error {
 	if invalid, err := deviceCfg.IsInvalidLoginQrCode(ctx); err != nil {
 		return err
 	} else if invalid {
@@ -293,7 +290,7 @@ func qrcodeRefresh(ctx context.Context) error {
 		if err := deviceCfg.RefreshLoginQrCode(ctx); err != nil {
 			return err
 		}
-		if err := renderLogin(ctx); err != nil {
+		if err := flow.renderLogin(ctx); err != nil {
 			return err
 		}
 		log.Printf("✅二维码已刷新")

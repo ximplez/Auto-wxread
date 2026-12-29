@@ -38,6 +38,8 @@ jobs:
           WXREAD_REPO: ${{ github.repository }}
           COOKIES: ${{ secrets.COOKIES }}
           NOTIFICATION_CONFIG_JSON: ${{ secrets.NOTIFICATION_CONFIG_JSON }}
+          ILINK_GATEWAY_URL: ${{ vars.ILINK_GATEWAY_URL }}
+          ILINK_GATEWAY_TOKEN: ${{ vars.ILINK_GATEWAY_URL && secrets.ILINK_GATEWAY_TOKEN || '' }}
           BOOK_NAME: ${{ vars.BOOK_NAME }}
         with:
           timeout_minutes: 100

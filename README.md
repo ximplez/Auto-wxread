@@ -53,6 +53,15 @@
 }
 ```
 
+
+## 微信登录提醒（可选）
+
+飞书继续更新卡片和二维码。微信只发送本次运行的首个有效确认链接。链接过期后请扫飞书卡片中的最新二维码。微信失败或未启用不会改变登录和阅读结果。
+
+1. 独立部署 [iLink 通知网关](https://github.com/ximplez/resource/tree/main/ilink_bot_gateway)。在 GitHub Actions 的 Secrets 中设置 `ILINK_GATEWAY_TOKEN`，它与网关的 `API_AUTH_TOKEN` 一致。不要填写腾讯机器人凭证。
+2. 在 Actions 的 Variables 中设置 `ILINK_GATEWAY_URL` 为网关 HTTPS 基础地址，省略 `/send`。删除这个变量即可停用，工作流也会停止注入密钥。独立运行时直接使用同名环境变量。
+3. 同一个 job 内命令重试共享一次发送机会，手动重新运行会重新计数。网关受理不保证手机收到，微信长时间无交互后可能拒收。
+
 ## 后续计划 📆
 
 - [x] 支持登录后自动保存 Cookie

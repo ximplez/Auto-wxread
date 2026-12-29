@@ -4,10 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"image/png"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -216,7 +220,7 @@ func TestRenderLoginUpdatesLoginRequiredWithQRCode(t *testing.T) {
 		return "data:image/png;base64,encoded-qrcode", nil
 	}
 
-	if err := renderLogin(context.Background()); err != nil {
+	if err := new(loginFlow).renderLogin(context.Background()); err != nil {
 		t.Fatalf("renderLogin() err = %v", err)
 	}
 	assertStatuses(t, recorder.upserts, []string{string(notify.WxReadStatusLoginRequired)})
@@ -230,16 +234,37 @@ func TestRenderLoginUpdatesLoginRequiredWithQRCode(t *testing.T) {
 
 func TestLoginConfirmationTracksQRCodeRefresh(t *testing.T) {
 	recorder := resetWxReadTestState(t)
+	var calls atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		var body struct{ Text string }
+		if r.Method != "POST" || r.URL.Path != "/send" || r.Header.Get("Authorization") != "Bearer test" {
+			t.Error("unexpected iLink endpoint or authorization")
+		}
+		if json.NewDecoder(r.Body).Decode(&body) != nil || !strings.Contains(body.Text, "https://weread.qq.com/web/confirm?uid=first") {
+			t.Error("unexpected iLink request")
+		}
+		w.WriteHeader(502)
+		w.Write([]byte(`{"status":"rejected","upstreamCode":-2}`))
+	}))
+	defer server.Close()
+	t.Setenv("ILINK_GATEWAY_URL", server.URL)
+	t.Setenv("ILINK_GATEWAY_TOKEN", "test")
+	t.Setenv("RUNNER_TEMP", t.TempDir())
+	t.Setenv("GITHUB_ACTIONS", "true")
+	t.Setenv("GITHUB_RUN_ID", "19")
+	t.Setenv("GITHUB_RUN_ATTEMPT", "1")
+	flow := loginFlow{wechat: notify.NewILinkClient(server.Client().Transport)}
 	deviceCfg.IsInvalidLoginQrCode = func(context.Context) (bool, error) { return true, nil }
 	deviceCfg.RefreshLoginQrCode = func(context.Context) error { return nil }
 	for i, tc := range []struct {
 		link        string
 		wantConfirm bool
 	}{
+		{"https://weread.qq.com/web/confirm?uid=", false},
 		{"https://weread.qq.com/web/confirm?uid=first", true},
 		{"https://weread.qq.com/web/confirm?uid=second", true},
 		{"https://example.org/web/confirm?uid=bad", false},
-		{"https://weread.qq.com/web/confirm?uid=", false},
 	} {
 		matrix, err := qrcode.NewQRCodeWriter().EncodeWithoutHint(tc.link, gozxing.BarcodeFormat_QR_CODE, 180, 180)
 		if err != nil {
@@ -251,9 +276,9 @@ func TestLoginConfirmationTracksQRCodeRefresh(t *testing.T) {
 		}
 		encoded := base64.StdEncoding.EncodeToString(buf.Bytes())
 		deviceCfg.FetchLoginQrCode = func(context.Context) (string, error) { return "data:image/png;base64," + encoded, nil }
-		run := qrcodeRefresh
+		run := flow.qrcodeRefresh
 		if i == 0 {
-			run = renderLogin
+			run = flow.renderLogin
 		}
 		if err := run(context.Background()); err != nil {
 			t.Fatal(err)
@@ -269,6 +294,25 @@ func TestLoginConfirmationTracksQRCodeRefresh(t *testing.T) {
 		} else if !strings.HasPrefix(card.SubButtonURL, "https://ximplez.github.io/base64-image-viewer/") {
 			t.Fatal("expected QR viewer fallback")
 		}
+	}
+	flow.tasks.Wait()
+	if calls.Load() != 1 {
+		t.Fatalf("expected one request, got %d", calls.Load())
+	}
+	// 命令重试会重新创建客户端，但共享同一个 runner 临时目录。
+	notifier = nil
+	retry := loginFlow{wechat: notify.NewILinkClient(server.Client().Transport)}
+	retry.sendLoginLink(context.Background(), "https://weread.qq.com/web/confirm?uid=retry")
+	retry.tasks.Wait()
+	if calls.Load() != 1 {
+		t.Fatal("command retry sent a duplicate")
+	}
+	t.Setenv("GITHUB_RUN_ATTEMPT", "2")
+	next := loginFlow{wechat: notify.NewILinkClient(server.Client().Transport)}
+	next.sendLoginLink(context.Background(), "https://weread.qq.com/web/confirm?uid=first")
+	next.tasks.Wait()
+	if calls.Load() != 2 {
+		t.Fatal("new run without Feishu should still notify WeChat")
 	}
 }
 
