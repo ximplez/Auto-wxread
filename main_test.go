@@ -241,7 +241,18 @@ func TestLoginConfirmationTracksQRCodeRefresh(t *testing.T) {
 		if r.Method != "POST" || r.URL.Path != "/send" || r.Header.Get("Authorization") != "Bearer test" {
 			t.Error("unexpected iLink endpoint or authorization")
 		}
-		if json.NewDecoder(r.Body).Decode(&body) != nil || !strings.Contains(body.Text, "https://weread.qq.com/web/confirm?uid=first") {
+		const want = `### 📚 微信读书
+
+**登录状态已失效**
+
+请在微信内完成登录确认。
+
+[👉 点击确认登录](https://weread.qq.com/web/confirm?uid=first%29)
+
+---
+
+> 如链接已失效，请使用飞书中的最新二维码。`
+		if json.NewDecoder(r.Body).Decode(&body) != nil || body.Text != want {
 			t.Error("unexpected iLink request")
 		}
 		w.WriteHeader(502)
@@ -262,7 +273,7 @@ func TestLoginConfirmationTracksQRCodeRefresh(t *testing.T) {
 		wantConfirm bool
 	}{
 		{"https://weread.qq.com/web/confirm?uid=", false},
-		{"https://weread.qq.com/web/confirm?uid=first", true},
+		{"https://weread.qq.com/web/confirm?uid=first)", true},
 		{"https://weread.qq.com/web/confirm?uid=second", true},
 		{"https://example.org/web/confirm?uid=bad", false},
 	} {
@@ -313,7 +324,7 @@ func TestLoginConfirmationTracksQRCodeRefresh(t *testing.T) {
 	}
 	t.Setenv("GITHUB_RUN_ATTEMPT", "2")
 	next := loginFlow{wechat: notify.NewILinkClient(server.Client().Transport)}
-	next.sendLoginLink(context.Background(), "https://weread.qq.com/web/confirm?uid=first")
+	next.sendLoginLink(context.Background(), "https://weread.qq.com/web/confirm?uid=first)")
 	next.tasks.Wait()
 	if calls.Load() != 2 {
 		t.Fatal("new run without Feishu should still notify WeChat")

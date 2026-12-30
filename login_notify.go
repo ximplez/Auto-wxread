@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/ximplez/wxread/notify"
@@ -21,6 +22,22 @@ type loginFlow struct {
 	rejected bool
 }
 
+func loginMessage(link string) string {
+	// 仅转义 Markdown 链接中的分隔字符，保留二维码原有的 URL 编码。
+	target := strings.NewReplacer("(", "%28", ")", "%29", " ", "%20", "\\", "%5C").Replace(link)
+	return `### 📚 微信读书
+
+**登录状态已失效**
+
+请在微信内完成登录确认。
+
+[👉 点击确认登录](` + target + `)
+
+---
+
+> 如链接已失效，请使用飞书中的最新二维码。`
+}
+
 // 初次取码和后续刷新串行调用。微信只尝试首个有效链接，飞书始终更新。
 func (f *loginFlow) sendLoginLink(ctx context.Context, link string) {
 	if link == "" || f.wechat == nil || ctx.Err() != nil {
@@ -32,7 +49,7 @@ func (f *loginFlow) sendLoginLink(ctx context.Context, link string) {
 		return
 	}
 	f.tasks.Go(func() {
-		if err := client.Send(ctx, "微信读书需要确认登录，链接过期请使用飞书最新二维码。\n"+link); err != nil {
+		if err := client.Send(ctx, loginMessage(link)); err != nil {
 			log.Printf("微信登录通知：%v", err)
 			if errors.Is(err, notify.ErrILinkRejected) {
 				f.cardMu.Lock()
