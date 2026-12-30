@@ -283,7 +283,11 @@ func TestLoginConfirmationTracksQRCodeRefresh(t *testing.T) {
 		if err := run(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		card := recorder.upserts[i]
+		flow.tasks.Wait()
+		card := recorder.upserts[len(recorder.upserts)-1]
+		if strings.Contains(card.Content, "刷新会话") != (i >= 1) {
+			t.Fatalf("step %d: unexpected WeChat recovery hint", i)
+		}
 		if card.QRCodeImageBase64 != encoded {
 			t.Fatal("missing current QR image")
 		}

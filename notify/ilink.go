@@ -15,6 +15,8 @@ import (
 	"time"
 )
 
+var ErrILinkRejected = errors.New("微信上游拒收")
+
 type ILinkClient struct {
 	client          http.Client
 	endpoint, token string
@@ -77,7 +79,7 @@ func (c *ILinkClient) Send(ctx context.Context, text string) error {
 		}
 	case "rejected", "unavailable":
 		if result.UpstreamCode != nil {
-			return fmt.Errorf("微信网关未受理 HTTP %d，上游错误码 %d", resp.StatusCode, *result.UpstreamCode)
+			return fmt.Errorf("%w HTTP %d，上游错误码 %d", ErrILinkRejected, resp.StatusCode, *result.UpstreamCode)
 		}
 		return fmt.Errorf("微信网关未受理 HTTP %d", resp.StatusCode)
 	}

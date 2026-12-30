@@ -276,8 +276,11 @@ func (flow *loginFlow) renderLogin(ctx context.Context) error {
 		return err
 	} else {
 		state := wxReadStateWithQRCode(qrcode)
+		flow.cardMu.Lock()
+		defer flow.cardMu.Unlock()
+		flow.latest = state
 		flow.sendLoginLink(ctx, state.LoginConfirmURL)
-		notifyWxRead(notify.WxReadStatusLoginRequired, state)
+		flow.updateLoginCard()
 	}
 	return nil
 }

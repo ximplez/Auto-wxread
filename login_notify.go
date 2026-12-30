@@ -14,6 +14,11 @@ import (
 type loginFlow struct {
 	wechat *notify.ILinkClient
 	tasks  sync.WaitGroup
+
+	// 微信响应可能晚于二维码刷新。串行更新同一张飞书卡片，始终保留最新二维码。
+	cardMu   sync.Mutex
+	latest   notify.WxReadCardState
+	rejected bool
 }
 
 // 初次取码和后续刷新串行调用。微信只尝试首个有效链接，飞书始终更新。
@@ -29,6 +34,14 @@ func (f *loginFlow) sendLoginLink(ctx context.Context, link string) {
 	f.tasks.Go(func() {
 		if err := client.Send(ctx, "微信读书需要确认登录，链接过期请使用飞书最新二维码。\n"+link); err != nil {
 			log.Printf("微信登录通知：%v", err)
+			if errors.Is(err, notify.ErrILinkRejected) {
+				f.cardMu.Lock()
+				defer f.cardMu.Unlock()
+				f.rejected = true
+				if ctx.Err() == nil {
+					f.updateLoginCard()
+				}
+			}
 			return
 		}
 		log.Print("微信网关已受理登录通知")
@@ -59,4 +72,12 @@ func claimLoginNotification() bool {
 		return false
 	}
 	return true
+}
+
+func (f *loginFlow) updateLoginCard() {
+	state := f.latest
+	if f.rejected {
+		state.Error = "微信拒收了登录通知。请先扫码登录，再给微信机器人发一条消息，前往[管理页](https://ilink-admin.ximplez.com/)刷新会话。"
+	}
+	notifyWxRead(notify.WxReadStatusLoginRequired, state)
 }
