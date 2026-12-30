@@ -251,7 +251,7 @@ func TestLoginConfirmationTracksQRCodeRefresh(t *testing.T) {
 
 ---
 
-> 如链接已失效，请使用飞书中的最新二维码。`
+> 链接过期后请查看最新微信提醒或飞书二维码。`
 		if json.NewDecoder(r.Body).Decode(&body) != nil || body.Text != want {
 			t.Error("unexpected iLink request")
 		}
@@ -267,7 +267,8 @@ func TestLoginConfirmationTracksQRCodeRefresh(t *testing.T) {
 	t.Setenv("GITHUB_RUN_ATTEMPT", "1")
 	flow := loginFlow{wechat: notify.NewILinkClient(server.Client().Transport)}
 	deviceCfg.IsInvalidLoginQrCode = func(context.Context) (bool, error) { return true, nil }
-	deviceCfg.RefreshLoginQrCode = func(context.Context) error { return nil }
+	refreshes := 0
+	deviceCfg.RefreshLoginQrCode = func(context.Context) error { refreshes++; return nil }
 	for i, tc := range []struct {
 		link        string
 		wantConfirm bool
@@ -286,6 +287,16 @@ func TestLoginConfirmationTracksQRCodeRefresh(t *testing.T) {
 			t.Fatal(err)
 		}
 		encoded := base64.StdEncoding.EncodeToString(buf.Bytes())
+		if i == 1 {
+			// 第一次点击后仍拿到旧图，下轮失效提示已消失，但应继续取新图。
+			if err := flow.qrcodeRefresh(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if len(recorder.upserts) != 1 {
+				t.Fatal("stale QR republished")
+			}
+			deviceCfg.IsInvalidLoginQrCode = func(context.Context) (bool, error) { return false, nil }
+		}
 		deviceCfg.FetchLoginQrCode = func(context.Context) (string, error) { return "data:image/png;base64," + encoded, nil }
 		run := flow.qrcodeRefresh
 		if i == 0 {
@@ -295,6 +306,12 @@ func TestLoginConfirmationTracksQRCodeRefresh(t *testing.T) {
 			t.Fatal(err)
 		}
 		flow.tasks.Wait()
+		if i == 1 {
+			if refreshes != 1 {
+				t.Fatal("clicked refresh twice")
+			}
+			deviceCfg.IsInvalidLoginQrCode = func(context.Context) (bool, error) { return true, nil }
+		}
 		card := recorder.upserts[len(recorder.upserts)-1]
 		if strings.Contains(card.Content, "刷新会话") != (i >= 1) {
 			t.Fatalf("step %d: unexpected WeChat recovery hint", i)
@@ -328,6 +345,51 @@ func TestLoginConfirmationTracksQRCodeRefresh(t *testing.T) {
 	next.tasks.Wait()
 	if calls.Load() != 2 {
 		t.Fatal("new run without Feishu should still notify WeChat")
+	}
+}
+
+func TestLoginRefreshDeliveryBudget(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		var body struct{ Text string }
+		if json.NewDecoder(r.Body).Decode(&body) != nil || n > 3 ||
+			!strings.Contains(body.Text, "?uid="+[]string{"first", "second", "third"}[n-1]+")") {
+			t.Errorf("unexpected login notification %d", n)
+		}
+		if n == 2 {
+			w.WriteHeader(502)
+			w.Write([]byte(`{"status":"unknown"}`))
+			return
+		}
+		w.Write([]byte(`{"status":"accepted"}`))
+	}))
+	defer server.Close()
+	t.Setenv("ILINK_GATEWAY_URL", server.URL)
+	t.Setenv("ILINK_GATEWAY_TOKEN", "test")
+	t.Setenv("GITHUB_ACTIONS", "true")
+	t.Setenv("GITHUB_RUN_ID", "21")
+	t.Setenv("GITHUB_RUN_ATTEMPT", "1")
+	t.Setenv("RUNNER_TEMP", t.TempDir())
+	client := notify.NewILinkClient(server.Client().Transport)
+	send := func(f *loginFlow, ctx context.Context, uid string) {
+		f.sendLoginLink(ctx, "https://weread.qq.com/web/confirm?uid="+uid)
+		f.tasks.Wait()
+	}
+	ctx := context.Background()
+	flow := &loginFlow{wechat: client}
+	send(flow, ctx, "first")
+	send(flow, ctx, "first")
+	send(flow, ctx, "second")
+	retry := &loginFlow{wechat: client}
+	send(retry, ctx, "second")
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	send(retry, cancelled, "cancelled")
+	send(retry, ctx, "third")
+	send(retry, ctx, "fourth")
+	if calls.Load() != 3 {
+		t.Fatalf("got %d calls, want three distinct links", calls.Load())
 	}
 }
 

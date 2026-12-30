@@ -272,33 +272,42 @@ func doLogin() chromedp.ActionFunc {
 
 // 渲染登录二维码
 func (flow *loginFlow) renderLogin(ctx context.Context) error {
-	if qrcode, err := deviceCfg.FetchLoginQrCode(ctx); err != nil {
+	src, err := deviceCfg.FetchLoginQrCode(ctx)
+	if err != nil {
 		return err
-	} else {
-		state := wxReadStateWithQRCode(qrcode)
-		flow.cardMu.Lock()
-		defer flow.cardMu.Unlock()
-		flow.latest = state
-		flow.sendLoginLink(ctx, state.LoginConfirmURL)
-		flow.updateLoginCard()
 	}
+	// 刷新按钮返回时图片可能还没有替换。下轮继续取码，只有页面仍提示失效才重试点击。
+	if flow.awaitingQR {
+		if image := qrcodeImageBase64(src); image == "" || image == flow.latest.QRCodeImageBase64 {
+			return nil
+		}
+		flow.awaitingQR = false
+	}
+	state := wxReadStateWithQRCode(src)
+	flow.cardMu.Lock()
+	defer flow.cardMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	flow.latest = state
+	flow.sendLoginLink(ctx, state.LoginConfirmURL)
+	flow.updateLoginCard()
 	return nil
 }
 
 func (flow *loginFlow) qrcodeRefresh(ctx context.Context) error {
-	if invalid, err := deviceCfg.IsInvalidLoginQrCode(ctx); err != nil {
+	invalid, err := deviceCfg.IsInvalidLoginQrCode(ctx)
+	if err != nil || (!invalid && !flow.awaitingQR) {
 		return err
-	} else if invalid {
+	}
+	if invalid {
 		log.Printf("🍪二维码失效，刷新中...")
 		if err := deviceCfg.RefreshLoginQrCode(ctx); err != nil {
 			return err
 		}
-		if err := flow.renderLogin(ctx); err != nil {
-			return err
-		}
-		log.Printf("✅二维码已刷新")
+		flow.awaitingQR = true
 	}
-	return nil
+	return flow.renderLogin(ctx)
 }
 
 func startRead() chromedp.ActionFunc {
